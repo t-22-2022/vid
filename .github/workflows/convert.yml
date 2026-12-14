@@ -1,0 +1,74 @@
+name: Cloudseven MP4 to MPD
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "nosignal.mp4"
+      - ".github/workflows/convert.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  convert:
+    runs-on: ubuntu-latest
+
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+
+      - name: Convert MP4 to MPEG-DASH
+        run: |
+          mkdir -p public
+
+          ffmpeg -y -i nosignal.mp4 \
+            -map 0:v:0 -map 0:a:0 \
+            -c:v libx264 \
+            -preset fast \
+            -crf 18 \
+            -pix_fmt yuv420p \
+            -r 30 \
+            -g 60 \
+            -keyint_min 60 \
+            -sc_threshold 0 \
+            -c:a aac \
+            -b:a 192k \
+            -ar 48000 \
+            -f dash \
+            -seg_duration 2 \
+            -use_template 1 \
+            -use_timeline 1 \
+            -adaptation_sets "id=0,streams=v id=1,streams=a" \
+            public/nosignal.mpd
+
+          touch public/.nojekyll
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload DASH files
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+
+      - name: Deploy GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
