@@ -1,11 +1,11 @@
-name: Cloudseven MP4 to MPD
+name: Cloudseven Auto MP4 to MPD
 
 on:
   push:
     branches:
       - main
     paths:
-      - "nosignal.mp4"
+      - "*.mp4"
       - ".github/workflows/convert.yml"
   workflow_dispatch:
 
@@ -35,29 +35,44 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ffmpeg
 
-      - name: Convert MP4 to MPEG-DASH
+      - name: Convert all MP4 to MPD
+        shell: bash
         run: |
+          set -e
           mkdir -p public
+          shopt -s nullglob
 
-          ffmpeg -y -i nosignal.mp4 \
-            -map 0:v:0 -map 0:a:0 \
-            -c:v libx264 \
-            -preset fast \
-            -crf 18 \
-            -pix_fmt yuv420p \
-            -r 30 \
-            -g 60 \
-            -keyint_min 60 \
-            -sc_threshold 0 \
-            -c:a aac \
-            -b:a 192k \
-            -ar 48000 \
-            -f dash \
-            -seg_duration 2 \
-            -use_template 1 \
-            -use_timeline 1 \
-            -adaptation_sets "id=0,streams=v id=1,streams=a" \
-            public/nosignal.mpd
+          for file in ./*.mp4; do
+
+            name=$(basename "$file" .mp4)
+
+            echo "Converting $file"
+
+            ffmpeg -y -i "$file" \
+              -map 0:v:0 \
+              -map 0:a:0? \
+              -c:v libx264 \
+              -preset fast \
+              -crf 18 \
+              -pix_fmt yuv420p \
+              -r 30 \
+              -g 60 \
+              -keyint_min 60 \
+              -sc_threshold 0 \
+              -c:a aac \
+              -b:a 192k \
+              -ar 48000 \
+              -f dash \
+              -seg_duration 2 \
+              -use_template 1 \
+              -use_timeline 1 \
+              -init_seg_name "${name}-init-\$RepresentationID\$.m4s" \
+              -media_seg_name "${name}-chunk-\$RepresentationID\$-\$Number%05d\$.m4s" \
+              "public/${name}.mpd"
+
+            echo "Completed $name.mpd"
+
+          done
 
           touch public/.nojekyll
 
