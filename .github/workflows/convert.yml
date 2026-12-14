@@ -1,18 +1,16 @@
-name: Cloudseven Auto Multi Quality MPD
+name: Cloudseven MP4 to DASH
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
     paths:
       - "*.mp4"
       - ".github/workflows/convert.yml"
+
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: pages
@@ -22,46 +20,51 @@ jobs:
   convert:
     runs-on: ubuntu-latest
 
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Install FFmpeg
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg
 
-      - name: Convert MP4 to Multi Quality DASH
+      - name: Convert all MP4 files
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p public
           shopt -s nullglob
 
-          for file in ./*.mp4; do
+          files=(./*.mp4)
+
+          if (( ${#files[@]} == 0 )); then
+            echo "::error::Tiada MP4 dalam folder utama"
+            exit 1
+          fi
+
+          out="$RUNNER_TEMP/dash"
+          mkdir -p "$out"
+
+          for file in "${files[@]}"; do
 
             name=$(basename "$file" .mp4)
 
-            echo "Converting $name"
-
             if [[ ! "$name" =~ ^[a-zA-Z0-9_-]+$ ]]; then
-              echo "Invalid filename: $name"
+              echo "::error::Nama fail tidak sah - $file"
               exit 1
             fi
 
-            audio_args=()
+            echo "Converting $file"
+
+            audio=()
             sets="id=0,streams=v"
 
-            if [[ -n "$(ffprobe -v error \
-              -select_streams a:0 \
-              -show_entries stream=index \
-              -of csv=p=0 "$file")" ]]; then
+            track=$(ffprobe -v error -select_streams a:0 \
+              -show_entries stream=index -of csv=p=0 "$file")
 
-              audio_args=(
+            if [[ -n "$track" ]]; then
+
+              audio=(
                 -map 0:a:0
                 -c:a aac
                 -b:a 128k
@@ -69,19 +72,18 @@ jobs:
                 -ac 2
               )
 
-              sets="id=0,streams=v id=1,streams=a"
+              sets+=" id=1,streams=a"
+
             fi
 
-            ffmpeg -y -i "$file" \
-              -filter_complex \
-              "[0:v:0]fps=30,split=3[v1][v2][v3]; \
-              [v1]scale=960:540:force_original_aspect_ratio=decrease,pad=960:540:(ow-iw)/2:(oh-ih)/2,setsar=1[v540]; \
-              [v2]scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1[v720]; \
-              [v3]scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1[v1080]" \
-              -map "[v540]" \
-              -map "[v720]" \
-              -map "[v1080]" \
-              "${audio_args[@]}" \
+            ffmpeg -nostdin -v error -y -i "$file" \
+              -map 0:v:0 \
+              -map 0:v:0 \
+              -map 0:v:0 \
+              "${audio[@]}" \
+              -filter:v:0 "fps=30,scale=960:540:force_original_aspect_ratio=decrease,pad=960:540:(ow-iw)/2:(oh-ih)/2,setsar=1" \
+              -filter:v:1 "fps=30,scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1" \
+              -filter:v:2 "fps=30,scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1" \
               -c:v libx264 \
               -preset fast \
               -profile:v high \
@@ -98,30 +100,48 @@ jobs:
               -g 60 \
               -keyint_min 60 \
               -sc_threshold 0 \
-              -force_key_frames "expr:gte(t,n_forced*2)" \
               -f dash \
               -seg_duration 2 \
               -use_template 1 \
               -use_timeline 1 \
               -adaptation_sets "$sets" \
-              -init_seg_name "${name}-init-\$RepresentationID\$.m4s" \
-              -media_seg_name "${name}-chunk-\$RepresentationID\$-\$Number%05d\$.m4s" \
-              "public/${name}.mpd"
+              -init_seg_name "$name"'-init-$RepresentationID$.m4s' \
+              -media_seg_name "$name"'-chunk-$RepresentationID$-$Number%05d$.m4s' \
+              "$out/$name.mpd"
+
+            for h in 540 720 1080; do
+              grep -q "height=\"$h\"" "$out/$name.mpd"
+            done
 
             echo "Completed $name.mpd"
 
           done
 
-          touch public/.nojekyll
-
-      - name: Configure Pages
-        uses: actions/configure-pages@v5
+          echo "All videos converted successfully"
+          ls -lh "$out"
 
       - name: Upload DASH files
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
-          path: public
+          name: github-pages
+          path: ${{ runner.temp }}/dash
 
+  deploy:
+    needs: convert
+    runs-on: ubuntu-latest
+
+    permissions:
+      pages: write
+      id-token: write
+      actions: read
+
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
       - name: Deploy GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
+        with:
+          artifact_name: github-pages
